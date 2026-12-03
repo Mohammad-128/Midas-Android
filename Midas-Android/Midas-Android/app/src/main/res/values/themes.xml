@@ -1,6 +1,0 @@
-<resources>
-    <style name="Theme.Midas" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#00539C</item>
-        <item name="android:navigationBarColor">#F8F9FA</item>
-    </style>
-</resources>
