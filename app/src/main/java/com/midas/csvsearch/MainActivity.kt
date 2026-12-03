@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -54,12 +55,12 @@ fun MidasAppScreen(vm: MidasViewModel = viewModel()) {
     val configuration = LocalConfiguration.current
     val isWideScreen = configuration.screenWidthDp >= 600
 
-    // Automatically default to TABLE on tablets/landscape, CARDS on compact phones
     LaunchedEffect(isWideScreen) {
         vm.viewMode = if (isWideScreen) ViewMode.TABLE else ViewMode.CARDS
     }
 
     var showAboutDialog by remember { mutableStateOf(false) }
+    var detailRow by remember { mutableStateOf<MatchRow?>(null) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -166,7 +167,6 @@ fun MidasAppScreen(vm: MidasViewModel = viewModel()) {
                 .padding(innerPadding)
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            // Search Controls Card
             SearchControlCard(
                 vm = vm,
                 isWideScreen = isWideScreen,
@@ -177,7 +177,6 @@ fun MidasAppScreen(vm: MidasViewModel = viewModel()) {
 
             Spacer(Modifier.height(10.dp))
 
-            // Results Card
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -189,12 +188,26 @@ fun MidasAppScreen(vm: MidasViewModel = viewModel()) {
                 if (vm.results.isEmpty()) {
                     EmptyResultsPlaceholder(hasFiles = vm.selectedFiles.isNotEmpty(), isSearching = vm.isSearching)
                 } else if (vm.viewMode == ViewMode.TABLE) {
-                    ResultsTableView(vm = vm)
+                    ResultsTableView(
+                        vm = vm,
+                        onRowTap = { row ->
+                            vm.selectedRowId = row.id
+                            detailRow = row
+                        }
+                    )
                 } else {
                     ResultsCardsView(vm = vm)
                 }
             }
         }
+    }
+
+    detailRow?.let { row ->
+        RowDetailsDialog(
+            row = row,
+            vm = vm,
+            onDismiss = { detailRow = null }
+        )
     }
 
     if (showAboutDialog) {
@@ -272,7 +285,6 @@ private fun SearchControlCard(
                     }
                 }
             } else {
-                // Compact responsive phone layout
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -362,10 +374,13 @@ private fun SearchControlCard(
 }
 
 @Composable
-private fun ResultsTableView(vm: MidasViewModel) {
+private fun ResultsTableView(
+    vm: MidasViewModel,
+    onRowTap: (MatchRow) -> Unit
+) {
     val hScroll = rememberScrollState()
     Column(modifier = Modifier.fillMaxSize()) {
-        // Table Header
+        // Clickable Sortable Table Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -373,14 +388,32 @@ private fun ResultsTableView(vm: MidasViewModel) {
                 .background(MidasHeaderBg)
                 .border(0.5.dp, MidasBorder)
         ) {
-            TableCell("File", widthDp = 160, bold = true)
-            TableCell("Line", widthDp = 64, bold = true)
+            SortableHeaderCell(
+                title = "File",
+                widthDp = 160,
+                isSorted = vm.sortColumnIndex == -2,
+                ascending = vm.sortAscending,
+                onClick = { vm.sortByColumn(-2) }
+            )
+            SortableHeaderCell(
+                title = "Line",
+                widthDp = 70,
+                isSorted = vm.sortColumnIndex == -1,
+                ascending = vm.sortAscending,
+                onClick = { vm.sortByColumn(-1) }
+            )
             for (i in 0 until vm.maxFieldCount) {
-                TableCell(vm.columnTitle(i), widthDp = 150, bold = true)
+                SortableHeaderCell(
+                    title = vm.columnTitle(i),
+                    widthDp = 150,
+                    isSorted = vm.sortColumnIndex == i,
+                    ascending = vm.sortAscending,
+                    onClick = { vm.sortByColumn(i) }
+                )
             }
         }
 
-        // Table Rows
+        // Table Rows (tap any row to open full details modal)
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             itemsIndexed(vm.results, key = { _, row -> row.id }) { idx, row ->
                 val isSelected = vm.selectedRowId == row.id
@@ -394,11 +427,11 @@ private fun ResultsTableView(vm: MidasViewModel) {
                         .fillMaxWidth()
                         .horizontalScroll(hScroll)
                         .background(bg)
-                        .clickable { vm.selectedRowId = row.id }
+                        .clickable { onRowTap(row) }
                         .border(0.5.dp, Color(0xFFF0F0F0))
                 ) {
                     TableCell(row.fileName, widthDp = 160, mono = true)
-                    TableCell(row.lineNumber.toString(), widthDp = 64, mono = true)
+                    TableCell(row.lineNumber.toString(), widthDp = 70, mono = true)
                     for (i in 0 until vm.maxFieldCount) {
                         TableCell(row.fields.getOrElse(i) { "" }, widthDp = 150, mono = true)
                     }
@@ -409,10 +442,41 @@ private fun ResultsTableView(vm: MidasViewModel) {
 }
 
 @Composable
+private fun SortableHeaderCell(
+    title: String,
+    widthDp: Int,
+    isSorted: Boolean,
+    ascending: Boolean,
+    onClick: () -> Unit
+) {
+    val indicator = when {
+        !isSorted -> ""
+        ascending -> " ▲"
+        else -> " ▼"
+    }
+    Row(
+        modifier = Modifier
+            .width(widthDp.dp)
+            .clickable(onClick = onClick)
+            .background(if (isSorted) MidasBlueLight else Color.Transparent)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title + indicator,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isSorted) MidasBlue else MidasTextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun TableCell(
     text: String,
     widthDp: Int,
-    bold: Boolean = false,
     mono: Boolean = false
 ) {
     Text(
@@ -420,12 +484,81 @@ private fun TableCell(
         modifier = Modifier
             .width(widthDp.dp)
             .padding(horizontal = 8.dp, vertical = 8.dp),
-        fontSize = if (bold) 12.sp else 13.sp,
-        fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
+        fontSize = 13.sp,
         fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
         color = MidasTextPrimary,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun RowDetailsDialog(
+    row: MatchRow,
+    vm: MidasViewModel,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Row Details", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    text = "${row.fileName}  •  Line ${row.lineNumber}",
+                    fontSize = 12.sp,
+                    color = MidasBlue
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                row.fields.forEachIndexed { colIndex, value ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp),
+                        color = MidasBackground,
+                        border = BorderStroke(1.dp, MidasBorder)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text(
+                                text = vm.columnTitle(colIndex),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MidasTextSecondary
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = value.ifBlank { "—" },
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MidasTextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = {
+                vm.copyRow(row)
+                onDismiss()
+            }) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy Row")
+            }
+        }
     )
 }
 
@@ -549,8 +682,8 @@ private fun AboutMidasDialog(onDismiss: () -> Unit) {
                     fontSize = 13.sp
                 )
                 Text("Midas Core Engine Features:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Text("• Multi-threaded streaming search engine built with Kotlin Coroutines for large CSV files.", fontSize = 12.sp, color = MidasTextSecondary)
-                Text("• Responsive Card & Table views for phones and tablets.", fontSize = 12.sp, color = MidasTextSecondary)
+                Text("• Fast byte-level multi-threaded search engine for large CSV files.", fontSize = 12.sp, color = MidasTextSecondary)
+                Text("• Responsive Card & Sortable Table views with full row detail modal.", fontSize = 12.sp, color = MidasTextSecondary)
                 Text("• Regex & Fixed-String search, Clipboard copy, and UTF-8 CSV export.", fontSize = 12.sp, color = MidasTextSecondary)
             }
         },
