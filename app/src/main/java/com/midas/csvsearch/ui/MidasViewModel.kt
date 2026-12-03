@@ -37,7 +37,7 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     var searchQuery by mutableStateOf("")
-    var useRegex by mutableStateOf(true)
+    var useRegex by mutableStateOf(false)
     var ignoreCase by mutableStateOf(true)
     var isSearching by mutableStateOf(false)
         private set
@@ -48,8 +48,55 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
     var errorMessage by mutableStateOf<String?>(null)
     var infoMessage by mutableStateOf<String?>(null)
 
+    // Sorting state: -2 = File, -1 = Line, 0..N = CSV field index
+    var sortColumnIndex by mutableStateOf<Int?>(null)
+        private set
+    var sortAscending by mutableStateOf(true)
+        private set
+
     val selectedRow: MatchRow?
         get() = results.firstOrNull { it.id == selectedRowId }
+
+    fun sortByColumn(colIndex: Int) {
+        if (results.isEmpty()) return
+
+        if (sortColumnIndex == colIndex) {
+            sortAscending = !sortAscending
+        } else {
+            sortColumnIndex = colIndex
+            sortAscending = true
+        }
+
+        val asc = sortAscending
+        val sorted = results.sortedWith { a, b ->
+            val cmp = when (colIndex) {
+                -2 -> a.fileName.compareTo(b.fileName, ignoreCase = true)
+                -1 -> a.lineNumber.compareTo(b.lineNumber)
+                else -> {
+                    val va = a.fields.getOrElse(colIndex) { "" }.trim()
+                    val vb = b.fields.getOrElse(colIndex) { "" }.trim()
+                    val na = va.toDoubleOrNull()
+                    val nb = vb.toDoubleOrNull()
+                    if (na != null && nb != null) {
+                        na.compareTo(nb)
+                    } else {
+                        va.compareTo(vb, ignoreCase = true)
+                    }
+                }
+            }
+            if (asc) cmp else -cmp
+        }
+
+        results.clear()
+        results.addAll(sorted)
+
+        val colLabel = when (colIndex) {
+            -2 -> "File"
+            -1 -> "Line"
+            else -> columnTitle(colIndex)
+        }
+        statusText = "Sorted by $colLabel (${if (asc) "A→Z" else "Z→A"})."
+    }
 
     fun addFiles(uris: List<Uri>) {
         val resolver = getApplication<Application>().contentResolver
@@ -60,7 +107,6 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: Exception) {
-                // Non-persistable URI is still readable for current session
             }
             if (selectedFiles.none { it.uri == uri }) {
                 val name = resolveDisplayName(uri)
@@ -81,6 +127,7 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
         headerNames = emptyList()
         maxFieldCount = 0
         selectedRowId = null
+        sortColumnIndex = null
         statusText = "Selection cleared. Choose CSV files to search."
     }
 
@@ -88,6 +135,7 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
         cancelSearch()
         results.clear()
         selectedRowId = null
+        sortColumnIndex = null
         maxFieldCount = 0
         headerNames = engine.readFirstCsvHeader(selectedFiles.toList())
         isSearching = true
@@ -160,11 +208,6 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
         statusText = "Midas: Copied row #${row.lineNumber} to clipboard."
     }
 
-    fun copyFileName(row: MatchRow) {
-        copyToClipboard("Midas File", row.fileName)
-        statusText = "Midas: Copied file name to clipboard."
-    }
-
     fun exportResultsToUri(uri: Uri) {
         if (results.isEmpty()) {
             infoMessage = "There are no search results to export."
@@ -179,7 +222,6 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
                 val resolver = getApplication<Application>().contentResolver
                 resolver.openOutputStream(uri)?.use { out ->
                     OutputStreamWriter(out, StandardCharsets.UTF_8).use { writer ->
-                        // UTF-8 BOM for Excel Persian/Unicode compatibility
                         writer.write("\uFEFF")
 
                         val headerCols = ArrayList<String>(maxCols + 2)
