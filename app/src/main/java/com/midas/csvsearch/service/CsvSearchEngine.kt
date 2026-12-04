@@ -20,6 +20,12 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicLong
 import java.util.regex.Pattern
 
+data class ColumnFilter(
+    val id: Long,
+    val columnIndex: Int, // -1 = All Columns, 0..N = specific CSV column
+    val query: String
+)
+
 class CsvSearchEngine(private val contentResolver: ContentResolver) {
 
     fun readFirstCsvHeader(files: List<SelectedCsvFile>): List<String> {
@@ -38,6 +44,7 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
 
     suspend fun search(
         pattern: String,
+        filters: List<ColumnFilter>,
         files: List<SelectedCsvFile>,
         caseInsensitive: Boolean,
         useRegex: Boolean,
@@ -45,7 +52,10 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
         onFinished: suspend (Int) -> Unit,
         onError: suspend (String) -> Unit
     ) = withContext(Dispatchers.IO) {
-        if (pattern.isBlank()) {
+        val activeFilters = filters.filter { it.query.isNotBlank() }
+        val hasMainQuery = pattern.isNotBlank()
+
+        if (!hasMainQuery && activeFilters.isEmpty()) {
             onFinished(0)
             return@withContext
         }
@@ -54,26 +64,37 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
             return@withContext
         }
 
-        // If regex is checked but pattern has no regex metacharacters, use fast byte search
-        val effectivelyRegex = useRegex && hasRegexMeta(pattern)
+        // Build unified list of conditions (main query is treated as an All-Columns condition)
+        val allConditions = ArrayList<ColumnFilter>(activeFilters.size + 1)
+        if (hasMainQuery) {
+            allConditions.add(ColumnFilter(id = -1L, columnIndex = -1, query = pattern))
+        }
+        allConditions.addAll(activeFilters)
 
-        val compiledRegex: Pattern? = if (effectivelyRegex) {
-            try {
-                val flags = if (caseInsensitive) {
-                    Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
-                } else 0
-                Pattern.compile(pattern, flags)
-            } catch (e: Exception) {
-                onError("Invalid Regex pattern: ${e.message}")
-                return@withContext
+        val compiledRegexMap = HashMap<Int, Pattern>()
+        if (useRegex) {
+            val flags = if (caseInsensitive) {
+                Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            } else 0
+            for (idx in allConditions.indices) {
+                val q = allConditions[idx].query
+                if (hasRegexMeta(q)) {
+                    try {
+                        compiledRegexMap[idx] = Pattern.compile(q, flags)
+                    } catch (e: Exception) {
+                        onError("Invalid Regex pattern \"$q\": ${e.message}")
+                        return@withContext
+                    }
+                }
             }
-        } else null
+        }
 
-        val needleBytes = if (!effectivelyRegex) {
-            val p = if (caseInsensitive && isAscii(pattern)) pattern.lowercase() else pattern
-            p.toByteArray(StandardCharsets.UTF_8)
-        } else ByteArray(0)
-        val asciiCaseFold = !effectivelyRegex && caseInsensitive && isAscii(pattern)
+        // Pick the longest plain-text condition as the ultra-fast byte-level pre-filter
+        val preFilterQuery: String? = allConditions
+            .mapIndexedNotNull { idx, cond ->
+                if (compiledRegexMap.containsKey(idx)) null else cond.query
+            }
+            .maxByOrNull { it.length }
 
         val idGen = AtomicLong(0L)
         val totalMatches = AtomicLong(0L)
@@ -94,51 +115,94 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
             if (toEmit != null) onBatch(toEmit)
         }
 
+        fun evaluateLine(cleanLine: String): Pair<Int, Int>? {
+            var fields: List<String>? = null
+            var firstStart = -1
+            var firstEnd = -1
+
+            for (idx in allConditions.indices) {
+                val cond = allConditions[idx]
+                val regex = compiledRegexMap[idx]
+
+                val targetText: String = if (cond.columnIndex < 0) {
+                    cleanLine
+                } else {
+                    if (fields == null) fields = CsvLine.split(cleanLine)
+                    fields!!.getOrNull(cond.columnIndex) ?: return null
+                }
+
+                if (regex != null) {
+                    val m = regex.matcher(targetText)
+                    if (!m.find()) return null
+                    if (firstStart < 0 && cond.columnIndex < 0) {
+                        firstStart = m.start()
+                        firstEnd = m.end()
+                    }
+                } else {
+                    val found = targetText.indexOf(cond.query, ignoreCase = caseInsensitive)
+                    if (found < 0) return null
+                    if (firstStart < 0 && cond.columnIndex < 0) {
+                        firstStart = found
+                        firstEnd = found + cond.query.length
+                    }
+                }
+            }
+
+            return Pair(firstStart.coerceAtLeast(0), firstEnd.coerceAtLeast(0))
+        }
+
         try {
             coroutineScope {
                 val jobs = files.map { file ->
                     async(Dispatchers.IO) {
-                        if (!effectivelyRegex) {
+                        if (preFilterQuery != null) {
+                            val asciiCaseFold = caseInsensitive && isAscii(preFilterQuery)
+                            val needle = (if (asciiCaseFold) preFilterQuery.lowercase() else preFilterQuery)
+                                .toByteArray(StandardCharsets.UTF_8)
+
                             searchFileFastBytes(
                                 file = file,
-                                needle = needleBytes,
+                                needle = needle,
                                 asciiCaseFold = asciiCaseFold,
-                                pattern = pattern,
-                                caseInsensitive = caseInsensitive,
                                 isActiveCheck = { isActive },
-                                onMatch = { lineNum, lineText, start, end ->
-                                    totalMatches.incrementAndGet()
-                                    val row = MatchRow(
-                                        id = idGen.incrementAndGet(),
-                                        fileName = file.displayName,
-                                        fileUri = file.uri.toString(),
-                                        lineNumber = lineNum,
-                                        lineText = lineText,
-                                        matchStart = start,
-                                        matchEnd = end
-                                    )
-                                    batchMutex.withLock { pendingBatch.add(row) }
-                                    flushIfNeeded(false)
+                                onCandidateLine = { lineNum, text ->
+                                    val matchSpan = evaluateLine(text)
+                                    if (matchSpan != null) {
+                                        totalMatches.incrementAndGet()
+                                        val row = MatchRow(
+                                            id = idGen.incrementAndGet(),
+                                            fileName = file.displayName,
+                                            fileUri = file.uri.toString(),
+                                            lineNumber = lineNum,
+                                            lineText = text,
+                                            matchStart = matchSpan.first,
+                                            matchEnd = matchSpan.second
+                                        )
+                                        batchMutex.withLock { pendingBatch.add(row) }
+                                        flushIfNeeded(false)
+                                    }
                                 }
                             )
                         } else {
-                            searchFileRegex(
+                            searchFileLineByLine(
                                 file = file,
-                                regex = compiledRegex!!,
                                 isActiveCheck = { isActive },
-                                onMatch = { lineNum, lineText, start, end ->
-                                    totalMatches.incrementAndGet()
-                                    val row = MatchRow(
-                                        id = idGen.incrementAndGet(),
-                                        fileName = file.displayName,
-                                        fileUri = file.uri.toString(),
-                                        lineNumber = lineNum,
-                                        lineText = lineText,
-                                        matchStart = start,
-                                        matchEnd = end
-                                    )
-                                    batchMutex.withLock { pendingBatch.add(row) }
-                                    flushIfNeeded(false)
+                                onLine = { lineNum, text ->
+                                    val matchSpan = evaluateLine(text)
+                                    if (matchSpan != null) {
+                                        totalMatches.incrementAndGet()
+                                        val row = MatchRow(
+                                            id = idGen.incrementAndGet(),
+                                            fileName = file.displayName,
+                                            fileUri = file.uri.toString(),
+                                            lineNumber = lineNum,
+                                            lineText = text,
+                                            matchStart = matchSpan.first,
+                                            matchEnd = matchSpan.second
+                                        )
+                                        batchMutex.withLock { pendingBatch.add(row) }
+                                        flushIfNeeded(false)
+                                    }
                                 }
                             )
                         }
@@ -160,13 +224,11 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
         file: SelectedCsvFile,
         needle: ByteArray,
         asciiCaseFold: Boolean,
-        pattern: String,
-        caseInsensitive: Boolean,
         isActiveCheck: () -> Boolean,
-        onMatch: suspend (Int, String, Int, Int) -> Unit
+        onCandidateLine: suspend (Int, String) -> Unit
     ) {
         if (needle.isEmpty()) return
-        val bufSize = 1024 * 1024 // 1 MB chunk
+        val bufSize = 1024 * 1024
         val buffer = ByteArray(bufSize)
         var leftover = ByteArray(0)
         var lineNumber = 0
@@ -193,15 +255,14 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
                     var lineStart = 0
                     var i = 0
                     while (i < dataLen) {
-                        if (data[i] == 10.toByte()) { // '\n'
+                        if (data[i] == 10.toByte()) {
                             lineNumber++
                             val lineEnd = if (i > lineStart && data[i - 1] == 13.toByte()) i - 1 else i
                             val lineLen = lineEnd - lineStart
                             if (lineLen >= needle.size && containsBytes(data, lineStart, lineEnd, needle, asciiCaseFold)) {
                                 val text = String(data, lineStart, lineLen, StandardCharsets.UTF_8)
                                     .let { if (lineNumber == 1) it.removePrefix("\uFEFF") else it }
-                                val idx = text.indexOf(pattern, ignoreCase = caseInsensitive).coerceAtLeast(0)
-                                onMatch(lineNumber, text, idx, (idx + pattern.length).coerceAtMost(text.length))
+                                onCandidateLine(lineNumber, text)
                             }
                             lineStart = i + 1
                         }
@@ -213,26 +274,23 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
                     }
                 }
 
-                // Process final line without trailing newline
                 if (leftover.isNotEmpty() && isActiveCheck()) {
                     lineNumber++
                     val end = if (leftover.last() == 13.toByte()) leftover.size - 1 else leftover.size
                     if (end >= needle.size && containsBytes(leftover, 0, end, needle, asciiCaseFold)) {
                         val text = String(leftover, 0, end, StandardCharsets.UTF_8)
                             .let { if (lineNumber == 1) it.removePrefix("\uFEFF") else it }
-                        val idx = text.indexOf(pattern, ignoreCase = caseInsensitive).coerceAtLeast(0)
-                        onMatch(lineNumber, text, idx, (idx + pattern.length).coerceAtMost(text.length))
+                        onCandidateLine(lineNumber, text)
                     }
                 }
             }
         }
     }
 
-    private suspend fun searchFileRegex(
+    private suspend fun searchFileLineByLine(
         file: SelectedCsvFile,
-        regex: Pattern,
         isActiveCheck: () -> Boolean,
-        onMatch: suspend (Int, String, Int, Int) -> Unit
+        onLine: suspend (Int, String) -> Unit
     ) {
         contentResolver.openInputStream(file.uri)?.use { stream ->
             BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8), 512 * 1024).use { reader ->
@@ -241,10 +299,7 @@ class CsvSearchEngine(private val contentResolver: ContentResolver) {
                 while (line != null && isActiveCheck()) {
                     lineNumber++
                     val clean = if (lineNumber == 1) line.removePrefix("\uFEFF") else line
-                    val matcher = regex.matcher(clean)
-                    if (matcher.find()) {
-                        onMatch(lineNumber, clean, matcher.start(), matcher.end())
-                    }
+                    onLine(lineNumber, clean)
                     line = reader.readLine()
                 }
             }
