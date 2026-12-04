@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.midas.csvsearch.model.MatchRow
 import com.midas.csvsearch.model.SelectedCsvFile
+import com.midas.csvsearch.service.ColumnFilter
 import com.midas.csvsearch.service.CsvSearchEngine
 import com.midas.csvsearch.util.CsvLine
 import kotlinx.coroutines.Dispatchers
@@ -28,9 +29,12 @@ enum class ViewMode { TABLE, CARDS }
 class MidasViewModel(application: Application) : AndroidViewModel(application) {
     private val engine = CsvSearchEngine(application.contentResolver)
     private var searchJob: Job? = null
+    private var nextFilterId = 1L
 
     val selectedFiles = mutableStateListOf<SelectedCsvFile>()
     val results = mutableStateListOf<MatchRow>()
+    val columnFilters = mutableStateListOf<ColumnFilter>()
+
     var headerNames by mutableStateOf<List<String>>(emptyList())
         private set
     var maxFieldCount by mutableStateOf(0)
@@ -48,7 +52,6 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
     var errorMessage by mutableStateOf<String?>(null)
     var infoMessage by mutableStateOf<String?>(null)
 
-    // Sorting state: -2 = File, -1 = Line, 0..N = CSV field index
     var sortColumnIndex by mutableStateOf<Int?>(null)
         private set
     var sortAscending by mutableStateOf(true)
@@ -56,6 +59,29 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
 
     val selectedRow: MatchRow?
         get() = results.firstOrNull { it.id == selectedRowId }
+
+    fun addColumnFilter() {
+        val defaultCol = if (headerNames.isNotEmpty()) 0 else -1
+        columnFilters.add(ColumnFilter(id = nextFilterId++, columnIndex = defaultCol, query = ""))
+    }
+
+    fun updateFilterColumn(id: Long, newColumnIndex: Int) {
+        val idx = columnFilters.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            columnFilters[idx] = columnFilters[idx].copy(columnIndex = newColumnIndex)
+        }
+    }
+
+    fun updateFilterQuery(id: Long, newQuery: String) {
+        val idx = columnFilters.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            columnFilters[idx] = columnFilters[idx].copy(query = newQuery)
+        }
+    }
+
+    fun removeColumnFilter(id: Long) {
+        columnFilters.removeAll { it.id == id }
+    }
 
     fun sortByColumn(colIndex: Int) {
         if (results.isEmpty()) return
@@ -113,6 +139,14 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
                 selectedFiles.add(SelectedCsvFile(uri, name))
             }
         }
+        // Immediately load headers so column filter dropdowns show real column names
+        val snapshot = selectedFiles.toList()
+        viewModelScope.launch(Dispatchers.IO) {
+            val headers = engine.readFirstCsvHeader(snapshot)
+            withContext(Dispatchers.Main) {
+                headerNames = headers
+            }
+        }
         statusText = when (selectedFiles.size) {
             0 -> "Midas Ready."
             1 -> "Selected: ${selectedFiles[0].displayName}"
@@ -124,6 +158,7 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
         cancelSearch()
         selectedFiles.clear()
         results.clear()
+        columnFilters.clear()
         headerNames = emptyList()
         maxFieldCount = 0
         selectedRowId = null
@@ -137,11 +172,14 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
         selectedRowId = null
         sortColumnIndex = null
         maxFieldCount = 0
-        headerNames = engine.readFirstCsvHeader(selectedFiles.toList())
+        if (headerNames.isEmpty()) {
+            headerNames = engine.readFirstCsvHeader(selectedFiles.toList())
+        }
         isSearching = true
         statusText = "Midas Searching…"
 
         val query = searchQuery
+        val filtersSnapshot = columnFilters.toList()
         val filesSnapshot = selectedFiles.toList()
         val ci = ignoreCase
         val rx = useRegex
@@ -149,6 +187,7 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
         searchJob = viewModelScope.launch {
             engine.search(
                 pattern = query,
+                filters = filtersSnapshot,
                 files = filesSnapshot,
                 caseInsensitive = ci,
                 useRegex = rx,
@@ -260,6 +299,7 @@ class MidasViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun columnTitle(index: Int): String {
+        if (index < 0) return "All Columns"
         return headerNames.getOrNull(index)?.takeIf { it.isNotBlank() }
             ?: "Field ${index + 1}"
     }
