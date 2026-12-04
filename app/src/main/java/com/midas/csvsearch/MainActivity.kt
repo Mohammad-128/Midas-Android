@@ -776,6 +776,8 @@ private fun EmptyResultsPlaceholder(hasFiles: Boolean, isSearching: Boolean) {
 
 @Composable
 private fun AboutMidasDialog(onDismiss: () -> Unit) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -794,6 +796,47 @@ private fun AboutMidasDialog(onDismiss: () -> Unit) {
                 Text("• Fast byte-level multi-threaded search engine for large CSV files.", fontSize = 12.sp, color = MidasTextSecondary)
                 Text("• Multi-condition column filters (AND) + Sortable Table & Row Details modal.", fontSize = 12.sp, color = MidasTextSecondary)
                 Text("• Regex & Fixed-String search, Clipboard copy, and UTF-8 CSV export.", fontSize = 12.sp, color = MidasTextSecondary)
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MidasBorder)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { uriHandler.openUri("https://azizighannad.ir/") },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, MidasBlue),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Language,
+                            contentDescription = "Website",
+                            tint = MidasBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Website", fontSize = 13.sp, color = MidasBlue, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    OutlinedButton(
+                        onClick = { uriHandler.openUri("https://github.com/Mohammad-128") },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, MidasTextPrimary),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Code,
+                            contentDescription = "GitHub",
+                            tint = MidasTextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("GitHub", fontSize = 13.sp, color = MidasTextPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         },
         confirmButton = {
