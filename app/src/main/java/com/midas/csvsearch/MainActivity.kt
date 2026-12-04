@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.midas.csvsearch.model.MatchRow
+import com.midas.csvsearch.service.ColumnFilter
 import com.midas.csvsearch.ui.MidasViewModel
 import com.midas.csvsearch.ui.ViewMode
 import com.midas.csvsearch.ui.theme.*
@@ -267,7 +268,7 @@ private fun SearchControlCard(
                     OutlinedTextField(
                         value = vm.searchQuery,
                         onValueChange = { vm.searchQuery = it },
-                        placeholder = { Text("Search pattern or regex…") },
+                        placeholder = { Text("Search all columns (optional)…") },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -314,7 +315,7 @@ private fun SearchControlCard(
                     OutlinedTextField(
                         value = vm.searchQuery,
                         onValueChange = { vm.searchQuery = it },
-                        placeholder = { Text("Search CSV…") },
+                        placeholder = { Text("Search all columns…") },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -334,6 +335,20 @@ private fun SearchControlCard(
                 }
             }
 
+            // Dynamic Column Filter Rows (AND conditions)
+            if (vm.columnFilters.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    vm.columnFilters.forEachIndexed { idx, filter ->
+                        ColumnFilterRow(
+                            filter = filter,
+                            isFirst = idx == 0,
+                            vm = vm
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(8.dp))
 
             Row(
@@ -344,7 +359,7 @@ private fun SearchControlCard(
                 val pathsSummary = when (vm.selectedFiles.size) {
                     0 -> "No files selected"
                     1 -> "File: ${vm.selectedFiles[0].displayName}"
-                    else -> "Searching ${vm.selectedFiles.size} selected CSV files"
+                    else -> "${vm.selectedFiles.size} CSV files"
                 }
                 Text(
                     text = pathsSummary,
@@ -355,20 +370,116 @@ private fun SearchControlCard(
                     modifier = Modifier.weight(1f)
                 )
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(
+                        onClick = { vm.addColumnFilter() },
+                        label = { Text("+ Filter", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    )
                     FilterChip(
                         selected = vm.useRegex,
                         onClick = { vm.useRegex = !vm.useRegex },
                         label = { Text("Regex", fontSize = 12.sp) }
                     )
-                    Spacer(Modifier.width(6.dp))
                     FilterChip(
                         selected = vm.ignoreCase,
                         onClick = { vm.ignoreCase = !vm.ignoreCase },
-                        label = { Text("Ignore case", fontSize = 12.sp) }
+                        label = { Text("Aa", fontSize = 12.sp) }
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ColumnFilterRow(
+    filter: ColumnFilter,
+    isFirst: Boolean,
+    vm: MidasViewModel
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val colCount = maxOf(vm.headerNames.size, vm.maxFieldCount, 10)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (!isFirst) {
+            Text(
+                text = "AND",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = MidasBlue
+            )
+        }
+
+        Box {
+            OutlinedButton(
+                onClick = { expanded = true },
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.widthIn(min = 105.dp, max = 140.dp)
+            ) {
+                Text(
+                    text = vm.columnTitle(filter.columnIndex),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.heightIn(max = 300.dp)
+            ) {
+                DropdownMenuItem(
+                    text = { Text("All Columns", fontWeight = FontWeight.SemiBold) },
+                    onClick = {
+                        vm.updateFilterColumn(filter.id, -1)
+                        expanded = false
+                    }
+                )
+                HorizontalDivider()
+                for (i in 0 until colCount) {
+                    DropdownMenuItem(
+                        text = { Text(vm.columnTitle(i)) },
+                        onClick = {
+                            vm.updateFilterColumn(filter.id, i)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = filter.query,
+            onValueChange = { vm.updateFilterQuery(filter.id, it) },
+            placeholder = { Text("Contains…", fontSize = 13.sp) },
+            singleLine = true,
+            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { vm.startSearch() }),
+            modifier = Modifier.weight(1f)
+        )
+
+        IconButton(
+            onClick = { vm.removeColumnFilter(filter.id) },
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Remove Filter",
+                tint = MidasTextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -380,7 +491,6 @@ private fun ResultsTableView(
 ) {
     val hScroll = rememberScrollState()
     Column(modifier = Modifier.fillMaxSize()) {
-        // Clickable Sortable Table Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -413,7 +523,6 @@ private fun ResultsTableView(
             }
         }
 
-        // Table Rows (tap any row to open full details modal)
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             itemsIndexed(vm.results, key = { _, row -> row.id }) { idx, row ->
                 val isSelected = vm.selectedRowId == row.id
@@ -656,7 +765,7 @@ private fun EmptyResultsPlaceholder(hasFiles: Boolean, isSearching: Boolean) {
                 text = when {
                     isSearching -> "Searching CSV datasets…"
                     !hasFiles -> "Tap 'Choose CSV…' to select one or more company CSV files"
-                    else -> "Enter a keyword or Regex and tap Search"
+                    else -> "Enter a keyword or add a '+ Filter' and tap Search"
                 },
                 color = MidasTextSecondary,
                 fontSize = 14.sp
@@ -672,7 +781,7 @@ private fun AboutMidasDialog(onDismiss: () -> Unit) {
         title = {
             Column {
                 Text("Midas", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text("Version 1.0.0 (Android)", fontSize = 12.sp, color = MidasTextSecondary)
+                Text("Version 1.1.0 (Android)", fontSize = 12.sp, color = MidasTextSecondary)
             }
         },
         text = {
@@ -683,7 +792,7 @@ private fun AboutMidasDialog(onDismiss: () -> Unit) {
                 )
                 Text("Midas Core Engine Features:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Text("• Fast byte-level multi-threaded search engine for large CSV files.", fontSize = 12.sp, color = MidasTextSecondary)
-                Text("• Responsive Card & Sortable Table views with full row detail modal.", fontSize = 12.sp, color = MidasTextSecondary)
+                Text("• Multi-condition column filters (AND) + Sortable Table & Row Details modal.", fontSize = 12.sp, color = MidasTextSecondary)
                 Text("• Regex & Fixed-String search, Clipboard copy, and UTF-8 CSV export.", fontSize = 12.sp, color = MidasTextSecondary)
             }
         },
